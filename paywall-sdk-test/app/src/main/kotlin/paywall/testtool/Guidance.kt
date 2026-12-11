@@ -1,203 +1,163 @@
 package paywall.testtool
 
-import paywall.sdk.InitPaywallSdkResult
-import paywall.sdk.SdkActionType
-import paywall.sdk.SdkResponse
-import paywall.sdk.SdkSource
-import paywall.sdk.SdkStatus
-import paywall.sdk.masterpass.GetCardListResult
+import com.google.gson.JsonElement
+import paywall.sdk.Account
+import paywall.sdk.AccountState
+import paywall.sdk.CompletedStep
+import paywall.sdk.ErrorOrigin
+import paywall.sdk.FailedStep
+import paywall.sdk.OtpError
+import paywall.sdk.OtpKind
+import paywall.sdk.OtpRequiredStep
+import paywall.sdk.PaywallSdkException
+import paywall.sdk.ReadyToCommitStep
+import paywall.sdk.Redirect3dStep
+import paywall.sdk.Step
 
 enum class Tone { SUCCESS, ACTION, ERROR }
 
-/** "Ne yapılmalı?": what an SDK response means and what the merchant app does next. */
+/** "Ne yapılmalı?": what an SDK result means and what the merchant app does next. */
 class Guidance(val tone: Tone, val title: String, val meaning: String, val nextSteps: List<String>)
 
-object Guide {
+/** What one SDK call returned: a short label for the badge, the result as JSON and its guidance. */
+class Outcome(val label: String, val json: JsonElement, val guidance: Guidance) {
+    val tone: Tone get() = guidance.tone
+}
 
-    /** SDK numeric codes (MASTERPASS_ERROR_MAP) -> Masterpass code names, for the descriptions below. */
-    private val SDK_CODE_NAMES = mapOf(
-        "4001" to "OTP_IS_NOT_VALID",
-        "4002" to "ACCOUNT_NOT_LINKED_TO_MERCHANT",
-        "4003" to "USER_NOT_FOUND",
-        "4004" to "CARD_ALREADY_EXISTS",
-        "4005" to "MERCHANT_USER_ID_ALREADY_IN_USE",
-        "4006" to "FRAUD_DETECTED_DUE_TO_REPETITIVE_DELETION",
-        "4007" to "INVALID_ACCOUNT_KEY_IN_TOKEN",
-        "4008" to "INVALID_CARD_NUMBER",
-        "4009" to "INVALID_EXPIRY_DATE",
-        "4010" to "INVALID_CVV",
-        "4011" to "MISSING_CARD_ALIAS",
-        "4012" to "MISSING_CARD_HOLDER_NAME",
+object Outcomes {
+
+    fun created(): Outcome = Outcome(
+        "PaywallSdkInstance",
+        SdkJson.obj("result" to "PaywallSdkInstance"),
+        Guidance(
+            Tone.SUCCESS,
+            "SDK hazır",
+            "Temp token doğrulandı. Bu örnek token'ın oturumunu kullanır; yeni temp token için yeniden create çağrılır.",
+            listOf("sdk.masterpass.getAccount() ile hesap durumunu okuyun (test aracı bunu kendiliğinden çağırır)."),
+        ),
     )
 
-    private val allCodes: Map<String, String> by lazy {
-        GuideData.errorCodeGroups.flatMap { it.second }.associate { it.code to it.description }
+    fun account(account: Account): Outcome {
+        val (meaning, next) = when (account.state) {
+            AccountState.NO_ACCOUNT -> "Ödeyicinin Masterpass hesabı yok." to
+                "Yeni kart formunu gösterin. Ödeyici kartını kaydederek öderse hesap o anda oluşur."
+            AccountState.NOT_LINKED -> "Hesap var ama bu üye işyerine bağlı değil." to
+                "\"Masterpass kartlarımı kullan\" seçeneği sunun ve link() çağırın."
+            AccountState.LINKED -> "Hesap bağlı; ${account.cards.size} kart listelendi." to
+                "Ödeyici kart seçer; kart ekleyebilir ya da silebilir."
+        }
+        return Outcome(
+            "Account · ${account.state.wireValue}",
+            SdkJson.account(account),
+            Guidance(Tone.SUCCESS, "Account · ${account.state.wireValue}", meaning, listOf(next)),
+        )
     }
 
-    fun of(function: String, response: SdkResponse<*>): Guidance = when (response.status) {
-        SdkStatus.SUCCESS -> success(function, response)
-        SdkStatus.ACTION_REQUIRED -> actionRequired(response)
-        SdkStatus.FAILED -> failed(function, response)
+    fun step(step: Step): Outcome {
+        val json = SdkJson.step(step)
+        return when (step) {
+            is OtpRequiredStep<*> -> Outcome("otp_required · ${step.kind.wireValue}", json, otpGuidance(step))
+            is Redirect3dStep -> Outcome(
+                "redirect_3d",
+                json,
+                Guidance(
+                    Tone.ACTION,
+                    "redirect_3d: 3D sayfası",
+                    "Ödeyici bankanın 3D sayfasına gidecek. SDK sayfayı kendiliğinden açmaz.",
+                    listOf(
+                        "Önce step.commit'i (sessionId, masterpassPaymentId, paymentId, uniqueCode, merchantUniqueCode) " +
+                            "sunucunuza kaydedin; sonuç uygulamaya gelmez.",
+                        "Sonra step.redirect(activity) çağırın ya da step.url'i kendiniz açın.",
+                        "Banka ödeyiciyi pay'e verilen dönüş adresine gönderir; sunucunuz kaydettiği değerlerle orada commit eder.",
+                    ),
+                ),
+            )
+            is ReadyToCommitStep -> Outcome(
+                "ready_to_commit",
+                json,
+                Guidance(
+                    Tone.SUCCESS,
+                    "ready_to_commit: Sunucu commit etmeli",
+                    "Doğrulama bitti, Paywall işlem bilgisini aldı. Para çekilmedi.",
+                    listOf(
+                        "step.commit'i sunucunuza gönderin; sunucu masterpass/payment/commit çağrısını SessionId ve " +
+                            "MasterpassPaymentId ile yapar.",
+                        "Commit Result: true dönünce ödemeyi private/query/v2 ile siparişe karşı (sipariş kodu, tutar) " +
+                            "doğrulayıp siparişi onaylayın.",
+                    ),
+                ),
+            )
+            is CompletedStep<*> -> Outcome(
+                "completed",
+                json,
+                Guidance(Tone.SUCCESS, "completed", "İşlem bitti. Para hareketi yok.", emptyList()),
+            )
+            is FailedStep -> Outcome(
+                "failed · ${step.code}",
+                json,
+                errorGuidance("failed · ${step.code}", step.code, step.message, step.origin, step.retryable),
+            )
+        }
     }
 
-    private fun success(function: String, response: SdkResponse<*>): Guidance {
-        fun ok(title: String, meaning: String, vararg next: String) = Guidance(Tone.SUCCESS, title, meaning, next.toList())
-        return when {
-            function.endsWith("initPaywallSdk") -> {
-                val session = (response.data as? InitPaywallSdkResult)?.hasMasterpassSession == true
-                if (session) {
-                    ok(
-                        "SDK hazır",
-                        "Token Paywall'da doğrulandı; Masterpass session bilgileri (sessionId, token, telefon, userId) SDK'nın içinde.",
-                        "PaywallSdk.providers.masterpass.init() çağır (test aracı bunu otomatik yapar).",
-                    )
+    fun exception(e: Throwable): Outcome = when (e) {
+        is PaywallSdkException -> Outcome(
+            "PaywallSdkException · ${e.code}",
+            SdkJson.exception(e),
+            errorGuidance("PaywallSdkException · ${e.code}", e.code, e.message, e.origin, e.retryable),
+        )
+        else -> Outcome(
+            e.javaClass.simpleName,
+            SdkJson.obj("type" to e.javaClass.name, "message" to e.message),
+            Guidance(
+                Tone.ERROR,
+                "Beklenmeyen exception: ${e.javaClass.simpleName}",
+                e.message.orEmpty(),
+                listOf("SDK yalnızca PaywallSdkException fırlatır; bu bir SDK hatasıdır, Paywall'a bildirin."),
+            ),
+        )
+    }
+
+    private fun otpGuidance(step: OtpRequiredStep<*>): Guidance {
+        val asked = when (step.kind) {
+            OtpKind.BANK -> "Bankanın ödeyicinin telefonuna gönderdiği kod"
+            OtpKind.MASTERPASS -> "Masterpass'in ödeyicinin telefonuna gönderdiği kod (telefon doğrulaması)"
+            OtpKind.RTA -> "RTA doğrulama kodu (PaywallRtaField)"
+            OtpKind.CVV -> "Kartın güvenlik kodu"
+        }
+        val error = when (step.lastError) {
+            null -> "Yeni bir doğrulama ya da yeni gönderilmiş bir kod."
+            OtpError.INVALID_CODE -> "Önceki kod yanlıştı (INVALID_CODE)."
+            OtpError.CODE_LOCKED -> "Kod üç kez yanlış girildi ve kapandı (CODE_LOCKED); doğru kod da kabul edilmez."
+            OtpError.TOO_SOON -> "Yeniden gönderme çok erken istendi (TOO_SOON); elindeki kod geçerli."
+            OtpError.LIMIT_REACHED -> "Yeniden gönderme hakkı doldu (LIMIT_REACHED); elindeki kod geçerli."
+        }
+        return Guidance(
+            Tone.ACTION,
+            "otp_required: ${step.kind.wireValue} kodu",
+            "$asked bekleniyor. $error",
+            listOfNotNull(
+                "Kod penceresi açıldı: step.submit(code) ya da step.resend() çağırın ve dönen yeni adıma bakın.",
+                if (step.lastError == OtpError.CODE_LOCKED) "step.resend() ile yeni kod isteyin." else null,
+                "canResend = ${step.canResend}, remainingResends = ${step.remainingResends}",
+            ),
+        )
+    }
+
+    private fun errorGuidance(title: String, code: String, message: String, origin: ErrorOrigin, retryable: Boolean): Guidance {
+        val info = GuideData.error(code, origin)
+        return Guidance(
+            Tone.ERROR,
+            title,
+            "$message\n(origin: ${origin.wireValue}${info?.let { " · ${it.meaning}" } ?: ""})",
+            listOfNotNull(
+                info?.action,
+                if (retryable) {
+                    "retryable = true: Yeniden denenebilir. Ödemede önce sunucudan yeni intent alın; bir intent ile bir deneme yapılır."
                 } else {
-                    ok(
-                        "SDK hazır, Masterpass session yok",
-                        "Token doğrulandı ama Masterpass session gelmedi.",
-                        "Masterpass işlemleri için includeMasterpassSession = true ile tekrar başlat.",
-                    )
-                }
-            }
-            function.endsWith("masterpass.init") -> ok(
-                "Masterpass hazır",
-                "Masterpass SDK session bilgileriyle yapılandırıldı.",
-                "providers.masterpass.getCardList ile kullanıcının kayıtlı kartlarını getir.",
-            )
-            function.endsWith("getCardList") -> {
-                val count = (response.data as? GetCardListResult)?.cards?.size ?: 0
-                ok(
-                    "$count kart geldi",
-                    "Kullanıcının Masterpass hesabı bu merchant'a bağlı.",
-                    "Kartları kullanıcıya listele.",
-                    "Kayıtlı kartla ödeme: seçilen kartın cardAlias, maskedCardNumber ve cardBin değerleriyle payment.init / initWithRegisteredCard.",
-                    "Kart yoksa: yeni kartla ödeme (payment.init MANUAL_CARD) veya registerAndPurchase / addCard.",
-                )
-            }
-            function.endsWith("linkMerchant") -> ok(
-                "Hesap merchant'a bağlandı",
-                "Kullanıcının Masterpass hesabı artık bu merchant'ta kullanılabilir.",
-                "getCardList'i tekrar çağır.",
-            )
-            function.endsWith("verifyOtp") -> ok(
-                "OTP doğrulandı",
-                "Kullanıcının girdiği kod doğru.",
-                "OTP bir ödemeye aitse ödeme tamamlandı; SDK sonucu Paywall'a kendisi bildirdi (payment/mark).",
-                "OTP bir hesap işlemine aitse (linkMerchant, getCardList, addCard) o işlemi tekrar çağır.",
-            )
-            function.endsWith("resendOtp") -> ok(
-                "OTP tekrar gönderildi",
-                "Kullanıcıya yeni bir SMS kodu gitti.",
-                "Kullanıcıdan yeni kodu al ve verifyOtp çağır.",
-            )
-            function.endsWith("addCard") -> ok(
-                "Kart kaydedildi",
-                "Kart kullanıcının Masterpass hesabına eklendi.",
-                "getCardList ile listeyi yenile.",
-            )
-            function.endsWith("deleteCard") -> ok(
-                "Kart silindi",
-                "Kart kullanıcının Masterpass hesabından kaldırıldı.",
-                "getCardList ile listeyi yenile.",
-            )
-            else -> ok(
-                "Ödeme tamamlandı",
-                "Masterpass ödemeyi onayladı (0000). SDK sonucu Paywall'a bildirdi (payment/mark).",
-                "Kullanıcıya başarı ekranını göster.",
-                "nextActionHint \"Please commit the payment.\": merchant backend'i siparişi tamamlar.",
-                "data.paymentId, uniqueCode ve maskedCard raporlama için saklanabilir.",
-            )
-        }
-    }
-
-    private fun actionRequired(response: SdkResponse<*>): Guidance = when (response.actionType) {
-        SdkActionType.BANK_OTP, SdkActionType.MASTERPASS_OTP -> Guidance(
-            Tone.ACTION,
-            if (response.actionType == SdkActionType.BANK_OTP) "Banka OTP'si gerekiyor" else "Masterpass OTP'si gerekiyor",
-            "Kullanıcının telefonuna SMS ile tek kullanımlık kod gönderildi.",
-            listOf(
-                "PaywallOtpField göster; kullanıcı kodu girince verifyOtp(VerifyOtpParams(otpInput)) çağır.",
-                "Kod gelmezse resendOtp() çağır.",
-                "Test aracı OTP penceresini otomatik açar.",
+                    "retryable = false: Yeniden denemek işe yaramaz; code'a göre davranın."
+                },
             ),
         )
-        SdkActionType.THREE_D -> Guidance(
-            Tone.ACTION,
-            "3D Secure doğrulaması gerekiyor",
-            "Banka, ödemeyi kendi 3D sayfasında doğrulamak istiyor.",
-            listOf(
-                "data.redirectUrl'i WebView'da aç (Paywall dönüş adresi returnUrl olarak eklenmiş).",
-                "Kullanıcı bankanın sayfasında doğrular; sonuç Paywall'a gider, merchant kesin sonucu kendi backend'inden öğrenir.",
-                "successUrl / failUrl'e yönlenme, WebView'ı kapatma sinyalidir.",
-            ),
-        )
-        SdkActionType.MERCHANT_LINK_REQUIRED -> Guidance(
-            Tone.ACTION,
-            "Hesap bu merchant'a bağlı değil",
-            "Kullanıcının Masterpass hesabı var ama bu merchant'ta henüz kullanılmamış.",
-            listOf(
-                "linkMerchant(LinkMerchantParams(accountKey)) çağır.",
-                "OTP isterse verifyOtp; ardından getCardList'i tekrar çağır.",
-            ),
-        )
-        null -> Guidance(Tone.ACTION, "Aksiyon gerekiyor", response.message.orEmpty(), emptyList())
-    }
-
-    private fun failed(function: String, response: SdkResponse<*>): Guidance {
-        val code = response.errorCode.orEmpty()
-        val steps = mutableListOf<String>()
-        val meaning: String
-        val title: String
-        when (response.source) {
-            SdkSource.SDK -> {
-                title = "İşlem başarısız ($code)"
-                meaning = response.message ?: "Parametre ya da çağrı sırası hatası."
-                sdkFix(code)?.let(steps::add)
-                response.field?.let { steps += "Hatalı alan: $it" }
-                response.actionHint?.let { steps += it }
-            }
-            SdkSource.PAYWALL -> {
-                title = "Paywall isteği reddetti ($code)"
-                meaning = response.message ?: "Paywall hata kodu: $code"
-                steps += "Paywall ekibiyle errorCode ($code) üzerinden kontrol et."
-            }
-            SdkSource.MASTERPASS -> {
-                title = "Masterpass hatası ($code)"
-                val name = SDK_CODE_NAMES[code] ?: code
-                val action = GuideData.errorActions.firstOrNull { it.code == name }
-                meaning = action?.meaning ?: allCodes[name] ?: response.message ?: "Masterpass hata kodu: $code"
-                if (action != null) steps += action.actions
-                when (code) {
-                    "MASTERPASS_ERROR" -> steps += "Masterpass'a ulaşılamadı ya da cevap çözülemedi; bağlantıyı kontrol edip tekrar dene."
-                    "MASTERPASS_TIMEOUT" -> steps += "Masterpass zamanında cevap vermedi; ödemenin sonucu belirsiz. " +
-                        "Tekrar denemeden önce ödemenin durumunu Paywall'dan sorgula."
-                    "SDK_ERROR" -> steps += "Beklenmeyen hata. message alanına bak."
-                }
-                if (response.message != null && response.message != meaning) steps += "SDK mesajı: ${response.message}"
-            }
-        }
-        if (function.startsWith("payment.") && response.source != SdkSource.SDK) {
-            steps += "SDK ödemeyi Paywall'a başarısız olarak bildirdi (payment/mark); kullanıcıya hata göster, tekrar deneyebilirsin."
-        }
-        return Guidance(Tone.ERROR, title, meaning, steps)
-    }
-
-    private fun sdkFix(code: String): String? = when (code) {
-        "INIT_WITH_MASTERPASS_TOKEN_ERROR", "VERIFY_RESPONSE_INVALID" ->
-            "Paywall token'ı doğrulamadı. Token geçersiz ya da süresi dolmuş olabilir veya ortam (DEV / TEST / PROD) " +
-                "token'ın ortamıyla aynı değil. Merchant backend'inden yeni token al. Ayrıntı Akış → ③ istekte."
-        "MASTERPASS_OBJECT_NULL" ->
-            "Paywall Masterpass session bilgisi dönmedi; token Masterpass session'ı içermiyor (backend'e sor)."
-        "MISSING_INCLUDE_MASTERPASS_SESSION" -> "includeMasterpassSession = true ile çağır."
-        "INVALID_ENVIRONMENT" -> "Geçerli bir ortam seç (DEV / TEST / PROD)."
-        "SDK_NOT_INITIALIZED" -> "Önce PaywallSdk.initPaywallSdk çağır."
-        "SESSION_NOT_STARTED", "MISSING_TOKEN", "INVALID_SESSION" ->
-            "initPaywallSdk'yı includeMasterpassSession = true ve geçerli bir token ile çağır."
-        "PROVIDER_NOT_INITIALIZED" -> "Önce PaywallSdk.providers.masterpass.init() çağır."
-        "SESSION_EXPIRED" -> "Session süresi doldu: merchant backend'inden yeni token al, initPaywallSdk'yı tekrar çağır."
-        "SDK_NOT_LOADED" -> "Masterpass hazırlanamadı (ör. root'lu cihaz, eksik session bilgisi)."
-        "TERMS_NOT_ACCEPTED" -> "Kullanıcı Masterpass koşul onay kutusunu işaretlemeli (kart kaydı için zorunlu)."
-        "MISSING_OTP_CODE", "OTP_IS_NOT_VALID" -> "Kullanıcıdan OTP'yi tekrar iste."
-        else -> if (code.startsWith("MISSING_") || code.startsWith("INVALID_")) "İlgili alanı düzeltip tekrar dene." else null
     }
 }

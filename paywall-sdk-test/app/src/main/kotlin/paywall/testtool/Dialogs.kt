@@ -1,61 +1,77 @@
 package paywall.testtool
 
-import android.annotation.SuppressLint
-import android.graphics.Bitmap
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import paywall.sdk.MasterpassCard
+import paywall.sdk.OtpError
+import paywall.sdk.OtpKind
 import paywall.sdk.ui.compose.PaywallOtpField
+import paywall.sdk.ui.compose.PaywallRtaField
 
+/** The code screen of an `OtpRequired` step. Shows the step's fields as they come from the SDK. */
 @Composable
-fun OtpDialog(state: HarnessState, request: OtpRequest, inputs: SecureInputs) {
+fun OtpDialog(state: HarnessState, prompt: OtpPrompt, inputs: SecureInputs) {
+    val step = prompt.step
+    val busy = prompt.action.loading
     AlertDialog(
-        onDismissRequest = state::cancelOtp,
-        title = { Text(request.title) },
+        onDismissRequest = {},
+        title = { Text("Kod adımı · ${step.kind.wireValue}") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(request.message)
-                state.otpResendMessage?.let {
-                    val error = "gönderilemedi" in it || "hata" in it
-                    Text(it, color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
+                Text(
+                    when (step.kind) {
+                        OtpKind.BANK -> "Bankanın telefonunuza gönderdiği kodu girin."
+                        OtpKind.MASTERPASS -> "Masterpass'in telefonunuza gönderdiği kodu girin."
+                        OtpKind.RTA -> "RTA doğrulama kodunu girin."
+                        OtpKind.CVV -> "Kartın güvenlik kodu isteniyor (Android'de desteklenmez)."
+                    },
+                )
+                step.lastError?.let { error ->
+                    Text(
+                        when (error) {
+                            OtpError.INVALID_CODE -> "INVALID_CODE: Kod yanlış. Yeniden girin."
+                            OtpError.CODE_LOCKED -> "CODE_LOCKED: Kod kapandı. Yeni kod isteyin."
+                            OtpError.TOO_SOON -> "TOO_SOON: Yeni kod için biraz bekleyin; elinizdeki kod geçerli."
+                            OtpError.LIMIT_REACHED -> "LIMIT_REACHED: Yeniden gönderme hakkı bitti; elinizdeki kod geçerli."
+                        },
+                        color = MaterialTheme.colorScheme.error,
+                    )
                 }
-                SecureFieldFrame("OTP Code", "${inputs.otp.digitCount} hane") { style, cursor, decoration ->
-                    PaywallOtpField(state = inputs.otp, textStyle = style, cursorBrush = cursor, decorationBox = decoration)
+                Text(
+                    "canResend: ${step.canResend} · remainingResends: ${step.remainingResends}",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                if (step.kind == OtpKind.RTA) {
+                    SecureFieldFrame("RTA kodu (PaywallRtaField)", "${inputs.rta.digitCount} hane") { style, cursor, decoration ->
+                        PaywallRtaField(state = inputs.rta, textStyle = style, cursorBrush = cursor, decorationBox = decoration)
+                    }
+                } else {
+                    SecureFieldFrame("Kod (PaywallOtpField)", "${inputs.otp.digitCount} hane") { style, cursor, decoration ->
+                        PaywallOtpField(state = inputs.otp, textStyle = style, cursorBrush = cursor, decorationBox = decoration)
+                    }
                 }
+                Text(
+                    "Eksik kod da gönderilebilir: SDK onu Masterpass'e göndermeden INVALID_CODE ile döner.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         },
         confirmButton = {
-            Button(onClick = state::submitOtp, enabled = inputs.otp.digitCount > 0) {
-                Text("PaywallSdk.providers.masterpass.verifyOtp")
-            }
+            Button(onClick = state::submitCode, enabled = !busy) { Text(if (busy) "Gönderiliyor..." else "step.submit(code)") }
         },
         dismissButton = {
             Row {
-                TextButton(onClick = state::resendOtp, enabled = !state.otpResendLoading) {
-                    Text(if (state.otpResendLoading) "Gönderiliyor..." else "resendOtp")
-                }
-                TextButton(onClick = state::cancelOtp) { Text("Cancel") }
+                TextButton(onClick = state::resendCode, enabled = !busy && step.canResend) { Text("step.resend()") }
+                TextButton(onClick = state::cancelCode, enabled = !busy) { Text("Kapat") }
             }
         },
     )
@@ -69,8 +85,8 @@ fun RefreshDialog(onRefresh: (clearSavedFields: Boolean) -> Unit, onDismiss: () 
         title = { Text("Uygulamayı yenile") },
         text = {
             Text(
-                "SDK akışı, durumlar, kart listesi, OTP / 3D adımları, Akış ve Ağ kayıtları sıfırlanır. " +
-                    "Girdiğin alanlar (token, telefon, müşteri, kart sahibi...) kalır.\n\n" +
+                "SDK örneği, hesap, kartlar, kod / 3D adımları, Akış ve Ağ kayıtları sıfırlanır. " +
+                    "Girdiğin alanlar (temp token, intent ID, kart sahibi...) kalır.\n\n" +
                     "Kart numarası ve CVV güvenlik gereği hiç kaydedilmez. Koşul onay kutusu Masterpass tarafından " +
                     "programla kaldırılamaz.",
             )
@@ -88,59 +104,16 @@ fun RefreshDialog(onRefresh: (clearSavedFields: Boolean) -> Unit, onDismiss: () 
 }
 
 @Composable
-fun DeleteCardDialog(state: HarnessState, card: CardRow) {
+fun RemoveCardDialog(state: HarnessState, card: MasterpassCard) {
     AlertDialog(
-        onDismissRequest = { state.cardToDelete = null },
-        title = { Text("Confirm Delete Card") },
-        text = { Text("Are you sure you want to delete card: ${card.alias}?") },
+        onDismissRequest = { state.cardToRemove = null },
+        title = { Text("Kart silinsin mi?") },
+        text = { Text("${card.alias} (${card.maskedNumber}) Masterpass hesabından silinecek.") },
         confirmButton = {
-            Button(onClick = state::deleteCard) { Text("PaywallSdk.providers.masterpass.deleteCard") }
+            Button(onClick = state::removeSelectedCard) { Text("sdk.masterpass.removeCard") }
         },
         dismissButton = {
-            TextButton(onClick = { state.cardToDelete = null }) { Text("Cancel") }
+            TextButton(onClick = { state.cardToRemove = null }) { Text("Vazgeç") }
         },
     )
-}
-
-/**
- * 3D Secure page in a plain WebView rather than Masterpass' MPWebView. Reaching the merchant's success / fail URL
- * closes it.
- */
-@SuppressLint("SetJavaScriptEnabled")
-@Composable
-fun ThreeDDialog(state: HarnessState, url: String) {
-    var currentUrl by remember { mutableStateOf(url) }
-    Dialog(onDismissRequest = {}, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(modifier = Modifier.fillMaxSize()) {
-            Column {
-                Row(modifier = Modifier.fillMaxWidth().padding(8.dp)) {
-                    Text(currentUrl, style = MaterialTheme.typography.bodySmall, maxLines = 2, modifier = Modifier.weight(1f))
-                    TextButton(onClick = { state.onThreeDFinished("3D: kullanıcı kapattı", currentUrl) }) { Text("Kapat") }
-                }
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { context ->
-                        WebView(context).apply {
-                            settings.javaScriptEnabled = true
-                            settings.domStorageEnabled = true
-                            webViewClient = object : WebViewClient() {
-                                override fun onPageStarted(view: WebView, pageUrl: String, favicon: Bitmap?) {
-                                    currentUrl = pageUrl
-                                    val success = state.threeDSuccessUrl
-                                    val fail = state.threeDFailUrl
-                                    when {
-                                        success != null && pageUrl.startsWith(success) ->
-                                            state.onThreeDFinished("3D: successUrl'e dönüldü", pageUrl)
-                                        fail != null && pageUrl.startsWith(fail) ->
-                                            state.onThreeDFinished("3D: failUrl'e dönüldü", pageUrl)
-                                    }
-                                }
-                            }
-                            loadUrl(url)
-                        }
-                    },
-                )
-            }
-        }
-    }
 }

@@ -9,5 +9,6 @@ class SecureInputs(
     val cardNumber: PaywallCardNumberState,
     val cvv: PaywallSecureTextState,
     val otp: PaywallSecureTextState,
+    val rta: PaywallSecureTextState,
     val terms: PaywallTermsState,
 )

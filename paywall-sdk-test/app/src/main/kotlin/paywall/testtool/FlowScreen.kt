@@ -43,9 +43,9 @@ fun FlowScreen(state: HarnessState, network: NetworkCapture) {
 
     Section(
         "Akış nasıl okunur",
-        "Her kart bir SDK çağrısıdır. Üstte cevabın anlamı ve sıradaki adım; altta açılır bölümler: " +
+        "Her kart bir SDK çağrısıdır. Üstte sonucun anlamı ve sıradaki adım; altta açılır bölümler: " +
             "① merchant'ın yazdığı kod · ② SDK'ya verilen parametreler · ③ SDK'nın arka planda attığı HTTP istekleri " +
-            "(Paywall / Masterpass) · ④ SDK'nın döndüğü cevap.",
+            "(Paywall / Masterpass) · ④ SDK'nın döndüğü adım, veri ya da exception.",
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = {
@@ -58,7 +58,7 @@ fun FlowScreen(state: HarnessState, network: NetworkCapture) {
     }
 
     if (state.logs.isEmpty()) {
-        Text("Henüz çağrı yok. Test sekmesinden \"PaywallSdk.initPaywallSdk\" ile başlayın.", style = MaterialTheme.typography.bodyMedium)
+        Text("Henüz çağrı yok. Test sekmesinden \"PaywallSdk.create\" ile başlayın.", style = MaterialTheme.typography.bodyMedium)
     }
     val format = remember { SimpleDateFormat("HH:mm:ss.SSS", Locale.ROOT) }
     state.logs.asReversed().forEachIndexed { reversedIndex, step ->
@@ -81,25 +81,25 @@ private fun FlowCard(number: Int, step: FlowStep, format: SimpleDateFormat, netw
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            step.guidance?.let { GuidanceBox(it) }
-            step.error?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            step.outcome?.let { GuidanceBox(it.guidance) }
+            step.note?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
 
             step.code?.let { Expandable("① Merchant kodu") { SelectionContainer { Mono(it) } } }
             step.request?.let { Expandable("② SDK'ya verilen parametreler") { SelectionContainer { Mono(SdkJson.pretty(it)) } } }
-            if (step.response != null) {
+            if (step.outcome != null) {
                 val events = network.events.filter { it.startedAtMillis in (step.startedAt - 50)..(step.endedAt + 50) }
                     .sortedBy { it.startedAtMillis }
                 Expandable("③ Arka planda giden HTTP istekleri (${events.size})") {
                     if (events.isEmpty()) {
                         Text(
-                            "İstek yok: SDK cevabı istek göndermeden üretti (ör. parametre kontrolü).",
+                            "İstek yok: SDK sonucu istek göndermeden üretti (ör. parametre kontrolü).",
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
                     events.forEach { NetworkRow(it, network) }
                 }
-                Expandable("④ SDK'nın döndüğü cevap (SdkResponse)") {
-                    SelectionContainer { Mono(SdkJson.pretty(step.response)) }
+                Expandable("④ SDK'nın döndüğü sonuç") {
+                    SelectionContainer { Mono(SdkJson.pretty(step.outcome.json)) }
                 }
             }
         }
@@ -108,15 +108,13 @@ private fun FlowCard(number: Int, step: FlowStep, format: SimpleDateFormat, netw
 
 @Composable
 private fun StatusChip(step: FlowStep) {
-    val status = step.normalized?.get("status")?.asString
-    val (label, color) = when (status) {
-        "SUCCESS" -> "SUCCESS" to MaterialTheme.colorScheme.primary
-        "ACTION_REQUIRED" -> {
-            val action = step.response?.get("actionType")?.takeUnless { it.isJsonNull }?.asString
-            "ACTION_REQUIRED${action?.let { " · $it" } ?: ""}" to MaterialTheme.colorScheme.tertiary
-        }
-        "FAILED" -> "FAILED" to MaterialTheme.colorScheme.error
-        else -> "BİLGİ" to MaterialTheme.colorScheme.outline
+    val outcome = step.outcome
+    val label = outcome?.label ?: "BİLGİ"
+    val color = when (outcome?.tone) {
+        Tone.SUCCESS -> MaterialTheme.colorScheme.primary
+        Tone.ACTION -> MaterialTheme.colorScheme.tertiary
+        Tone.ERROR -> MaterialTheme.colorScheme.error
+        null -> MaterialTheme.colorScheme.outline
     }
     Text(
         label,

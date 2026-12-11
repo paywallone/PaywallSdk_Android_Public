@@ -60,9 +60,8 @@ fun NetworkScreen(network: NetworkCapture) {
         OutlinedButton(onClick = network::clear) { Text("Temizle") }
     }
     Text(
-        "Bu sekme ham HTTP trafiğidir (tarayıcıdaki Network sekmesi gibi). SDK'nın merchant'a döndüğü cevap " +
-            "(status, errorCode, data.redirectUrl...) Akış sekmesinde ve Test sekmesindeki \"Response JSON\" " +
-            "alanlarındadır.",
+        "Bu sekme ham HTTP trafiğidir (tarayıcıdaki Network sekmesi gibi). SDK'nın merchant'a döndüğü sonuç " +
+            "(adım, veri ya da exception) Akış sekmesinde ve Test sekmesindeki \"Sonuç JSON\" alanlarındadır.",
         style = MaterialTheme.typography.bodySmall,
         fontWeight = FontWeight.Bold,
     )

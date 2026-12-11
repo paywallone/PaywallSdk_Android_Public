@@ -38,6 +38,7 @@ import paywall.sdk.PaywallSdk
 import paywall.sdk.ui.compose.rememberPaywallCardNumberState
 import paywall.sdk.ui.compose.rememberPaywallCvvState
 import paywall.sdk.ui.compose.rememberPaywallOtpState
+import paywall.sdk.ui.compose.rememberPaywallRtaState
 import paywall.sdk.ui.compose.rememberPaywallTermsState
 
 class MainActivity : ComponentActivity() {
@@ -74,6 +75,7 @@ fun TestToolApp(network: NetworkCapture) {
         cardNumber = rememberPaywallCardNumberState(),
         cvv = rememberPaywallCvvState(),
         otp = rememberPaywallOtpState(),
+        rta = rememberPaywallRtaState(),
         terms = rememberPaywallTermsState(),
     )
     val context = LocalContext.current
@@ -92,7 +94,7 @@ fun TestToolApp(network: NetworkCapture) {
                 TopAppBar(
                     title = {
                         Column {
-                            Text("Paywall Android SDK - Masterpass Test Harness", style = MaterialTheme.typography.titleMedium)
+                            Text("Paywall Android SDK - Masterpass Test", style = MaterialTheme.typography.titleMedium)
                             Text(
                                 "paywall-android-sdk ${PaywallSdk.VERSION} · ${state.environment.name}",
                                 style = MaterialTheme.typography.bodySmall,
@@ -144,7 +146,6 @@ fun TestToolApp(network: NetworkCapture) {
             onDismiss = { askRefresh = false },
         )
     }
-    state.otpRequest?.let { OtpDialog(state, it, inputs) }
-    state.cardToDelete?.let { DeleteCardDialog(state, it) }
-    if (state.threeDOpen) state.threeDUrl?.let { ThreeDDialog(state, it) }
+    state.otpPrompt?.let { OtpDialog(state, it, inputs) }
+    state.cardToRemove?.let { RemoveCardDialog(state, it) }
 }

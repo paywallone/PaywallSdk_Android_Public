@@ -2,7 +2,7 @@
 agp = "9.4.1"
 kotlin = "2.4.21"
 # Test edilen SDK sürümü: ../gradle.properties içindeki VERSION_NAME ile aynı olmalı.
-paywall-sdk = "1.0.0"
+paywall-sdk = "2.0.0"
 compose-bom = "2026.06.01"
 activity-compose = "1.10.1"
 gson = "2.11.0"
